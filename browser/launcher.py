@@ -246,9 +246,36 @@ def build_chromium_argv(executable: str, user_data_dir: str, *, packaged: bool, 
         argv += [flag for flag in CHROMIUM_SANDBOX_BYPASS_ARGS if flag not in configured]
     argv += [str(a) for a in extra_args]
     argv += configured
+    argv = _merge_proxy_switches(argv)
     argv = _merge_disable_features(argv)
     argv.append("about:blank")
     return argv
+
+
+_PROXY_SWITCHES = ("--proxy-server=", "--proxy-bypass-list=")
+
+
+def _merge_proxy_switches(argv: list[str]) -> list[str]:
+    """Fold repeated proxy switches: Chromium honours only the LAST ``--proxy-server`` and the LAST
+    ``--proxy-bypass-list``, so a launch-time switch handed in through ``extra_args`` would be silently
+    overridden by ``browser.chromium_args`` — and one bypass list would silently drop the other's hosts (a
+    ``localhost`` entry lost that way sends the desktop's own UIs through the proxy).
+
+    The launch-time switch wins for the proxy (an explicit per-launch routing outranks the static config,
+    and ``extra_args`` is assembled before ``configured``); the bypass lists are unioned, because keeping a
+    host direct is never the unsafe direction.
+    """
+    servers = [a for a in argv if a.startswith("--proxy-server=")]
+    bypass = [host for a in argv if a.startswith("--proxy-bypass-list=")
+              for host in a[len("--proxy-bypass-list="):].split(";") if host]
+    if not servers and not bypass:
+        return argv
+    merged = [a for a in argv if not a.startswith(_PROXY_SWITCHES)]
+    if servers:
+        merged.append(servers[0])
+    if bypass:
+        merged.append("--proxy-bypass-list=" + ";".join(dict.fromkeys(bypass)))
+    return merged
 
 
 def _merge_disable_features(argv: list[str]) -> list[str]:

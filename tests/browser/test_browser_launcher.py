@@ -547,3 +547,43 @@ def test_an_interrupted_verify_never_leaves_the_unverified_browser_registered(fa
         os.waitpid(seen[0], os.WNOHANG)
     with pytest.raises(ProcessLookupError):
         os.kill(seen[0], 0)
+
+
+# ── Repeated proxy switches: Chromium honours only the last, so they must be folded ──────────────────
+def _argv_with(monkeypatch, *, configured, extra):
+    from browser import launcher as L
+    monkeypatch.setattr("browser.session_cloud.chromium_args", lambda: list(configured))
+    return L.build_chromium_argv("/c", "/p", packaged=False, headed=True,
+                                 sandbox_bypass=False, extra_args=tuple(extra))
+
+
+def test_a_launch_time_proxy_outranks_the_configured_one(monkeypatch):
+    """A per-launch routing exists to beat the static config; two --proxy-server flags would leave Chromium
+    honouring the last (the configured one), and the feature would be a silent no-op."""
+    argv = _argv_with(monkeypatch,
+                      configured=["--proxy-server=http://10.0.0.1:8080"],
+                      extra=["--proxy-server=socks5://127.0.0.1:1080"])
+    servers = [a for a in argv if a.startswith("--proxy-server=")]
+    assert servers == ["--proxy-server=socks5://127.0.0.1:1080"]
+
+
+def test_bypass_lists_are_unioned_not_replaced(monkeypatch):
+    """Losing the launch's localhost entry would send the desktop's own UIs through the proxy."""
+    argv = _argv_with(monkeypatch,
+                      configured=["--proxy-bypass-list=intranet.corp;*.jinlei.com"],
+                      extra=["--proxy-bypass-list=localhost;127.0.0.1"])
+    bypass = [a for a in argv if a.startswith("--proxy-bypass-list=")]
+    assert len(bypass) == 1
+    hosts = bypass[0].split("=", 1)[1].split(";")
+    assert hosts == ["localhost", "127.0.0.1", "intranet.corp", "*.jinlei.com"]
+
+
+def test_the_configured_proxy_still_applies_when_the_launch_has_none(monkeypatch):
+    argv = _argv_with(monkeypatch, configured=["--proxy-server=http://10.0.0.1:8080"], extra=[])
+    assert [a for a in argv if a.startswith("--proxy-server=")] == ["--proxy-server=http://10.0.0.1:8080"]
+
+
+def test_an_argv_without_proxy_switches_is_untouched(monkeypatch):
+    argv = _argv_with(monkeypatch, configured=["--lang=de"], extra=["--no-first-run"])
+    assert not [a for a in argv if a.startswith("--proxy-")]
+    assert "--lang=de" in argv and "--no-first-run" in argv

@@ -78,11 +78,42 @@ def dock_launch() -> Optional[tuple[str, str]]:
     return (exe, str(profile_dir())) if exe else None
 
 
+def _state_file(name: str) -> str:
+    """Stripped contents of ``<state_dir>/<name>``, or ``""`` when it is absent or unreadable."""
+    try:
+        return (runtime.state_dir() / name).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def proxy_args() -> tuple[str, ...]:
+    """Per-process split routing for the bot's browser: Chromium's own ``--proxy-server``, not the host's routes.
+
+    The Bot Desktop is an X server on THIS host, so every GUI app on it inherits the host's routing;
+    handing Chromium its own proxy is how one screen gets separate routing without touching ``ip rule`` /
+    ``nft`` for the whole machine. The proxy comes from ``HERMES_BOT_DESKTOP_PROXY``, else from
+    ``<HERMES_HOME>/bot-desktop/chrome-proxy`` — a one-line file, so the choice survives whichever
+    gateway starts the desktop and is undone by deleting it. ``<state_dir>/chrome-proxy-bypass`` lists
+    hosts that must stay direct (an intranet site reachable straight from this host); localhost always
+    stays direct so the desktop can still reach local UIs.
+    """
+    proxy = (os.environ.get("HERMES_BOT_DESKTOP_PROXY", "").strip()
+             or _state_file("chrome-proxy"))
+    if not proxy or "\n" in proxy:
+        return ()
+    bypass = ";".join(filter(None, ("localhost", "127.0.0.1", "[::1]",
+                                    _state_file("chrome-proxy-bypass").replace("\n", ";"))))
+    return (f"--proxy-server={proxy}", f"--proxy-bypass-list={bypass}")
+
+
 # Flags the agent's launch and the dock's icon share on the persistent profile. --test-type hides the
 # "Chrome for Testing is only for automated testing" and unsupported-flag (--no-sandbox as root) infobars
 # that would sit over the human's takeover view; the persistent profile's HTTP cache is capped (uncapped it
-# grows for months toward a hosted instance's 6 GB).
-SHARED_PROFILE_ARGS = ("--test-type", f"--disk-cache-size={DISK_CACHE_BYTES}")
+# grows for months toward a hosted instance's 6 GB). Routing belongs to this set rather than to the dock
+# alone: both launches are the same browser on the same profile, so a proxy on one and not the other is two
+# identities on one jar.
+def shared_profile_args() -> tuple[str, ...]:
+    return ("--test-type", f"--disk-cache-size={DISK_CACHE_BYTES}", *proxy_args())
 
 
 def dock_argv(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[bool] = None) -> list[str]:
@@ -92,7 +123,7 @@ def dock_argv(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[bool] = 
     is the launcher's (root, Docker, AppArmor userns): the human's Browser is the bot's browser."""
     from browser.launcher import CHROMIUM_SANDBOX_BYPASS_ARGS, needs_chromium_sandbox_bypass
     return [exe, f"--user-data-dir={user_data_dir}", "--remote-debugging-port=0", "--no-first-run",
-            "--no-default-browser-check", *SHARED_PROFILE_ARGS,
+            "--no-default-browser-check", *shared_profile_args(),
             *(CHROMIUM_SANDBOX_BYPASS_ARGS if (needs_chromium_sandbox_bypass() if sandbox_bypass is None
                                               else sandbox_bypass) else ())]
 

@@ -229,7 +229,7 @@ def _agent_sandbox_flags(exe: str) -> set:
     from browser.launcher import CHROMIUM_SANDBOX_BYPASS_ARGS, build_chromium_argv
 
     argv = build_chromium_argv(exe, "/p/dir", packaged=False, headed=True, sandbox_bypass=True,
-                               extra_args=browser.SHARED_PROFILE_ARGS)
+                               extra_args=browser.shared_profile_args())
     return set(argv) & set(CHROMIUM_SANDBOX_BYPASS_ARGS)
 
 
@@ -420,3 +420,56 @@ def test_a_real_user_pin_is_still_honoured(tmp_path, monkeypatch):
     monkeypatch.setattr("browser.session_cloud.executable_path", lambda: str(mine))
 
     assert _agent_launch(monkeypatch)["executable"] == str(mine)
+
+
+# ── Per-process routing: the browser gets its own proxy instead of the host's ────────────────────────
+def _state_dir(monkeypatch, tmp_path) -> Path:
+    state = tmp_path / "bot-desktop"
+    state.mkdir(parents=True, exist_ok=True)
+    monkeypatch.delenv("HERMES_BOT_DESKTOP_PROXY", raising=False)
+    monkeypatch.setattr(runtime, "state_dir", lambda: state)
+    return state
+
+
+def test_no_proxy_configured_adds_no_proxy_flags(monkeypatch, tmp_path):
+    _state_dir(monkeypatch, tmp_path)
+    assert browser.proxy_args() == ()
+    assert not [a for a in browser.dock_argv("/opt/chrome", "/p/dir") if a.startswith("--proxy-")]
+
+
+def test_the_one_line_state_file_sets_the_proxy(monkeypatch, tmp_path):
+    state = _state_dir(monkeypatch, tmp_path)
+    (state / "chrome-proxy").write_text("socks5://127.0.0.1:1080\n", encoding="utf-8")
+    assert browser.proxy_args()[0] == "--proxy-server=socks5://127.0.0.1:1080"
+
+
+def test_the_env_var_outranks_the_state_file(monkeypatch, tmp_path):
+    state = _state_dir(monkeypatch, tmp_path)
+    (state / "chrome-proxy").write_text("http://10.0.0.1:8080", encoding="utf-8")
+    monkeypatch.setenv("HERMES_BOT_DESKTOP_PROXY", "http://10.0.0.2:8080")
+    assert browser.proxy_args()[0] == "--proxy-server=http://10.0.0.2:8080"
+
+
+def test_localhost_stays_direct_and_the_bypass_file_appends(monkeypatch, tmp_path):
+    state = _state_dir(monkeypatch, tmp_path)
+    (state / "chrome-proxy").write_text("socks5://127.0.0.1:1080", encoding="utf-8")
+    (state / "chrome-proxy-bypass").write_text("intranet.corp\nehr.corp\n", encoding="utf-8")
+    bypass = [a for a in browser.proxy_args() if a.startswith("--proxy-bypass-list=")]
+    assert bypass == ["--proxy-bypass-list=localhost;127.0.0.1;[::1];intranet.corp;ehr.corp"]
+
+
+def test_a_multi_line_proxy_file_is_ignored(monkeypatch, tmp_path):
+    """One line or nothing: a half-written file must not become a half-valid --proxy-server."""
+    state = _state_dir(monkeypatch, tmp_path)
+    (state / "chrome-proxy").write_text("a\nb\n", encoding="utf-8")
+    assert browser.proxy_args() == ()
+
+
+def test_the_agent_launch_and_the_dock_share_one_routing(monkeypatch, tmp_path):
+    """Same binary, same profile: a proxy on the dock's icon but not on the agent's launch would be two
+    identities on one jar — the browser the human drives and the one the bot drives would leave by
+    different doors."""
+    state = _state_dir(monkeypatch, tmp_path)
+    (state / "chrome-proxy").write_text("socks5://127.0.0.1:1080", encoding="utf-8")
+    assert "--proxy-server=socks5://127.0.0.1:1080" in browser.shared_profile_args()
+    assert "--proxy-server=socks5://127.0.0.1:1080" in browser.dock_argv("/opt/chrome", "/p/dir")
