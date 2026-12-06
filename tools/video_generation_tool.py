@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any, Dict, List, Optional
 
 from agent.video_gen_provider import (
@@ -102,14 +103,27 @@ def check_video_generation_requirements() -> bool:
     return any(_provider_call(p, "is_available", False) for p in registry_mod.list_providers())
 
 
+# A provider miss is rate-limited: ``get_active_provider()`` returns None whenever no provider
+# is configured and zero (or 2+) backends are available — a steady state of the host, not a
+# "plugin installed after this session started" signal. Unbounded, that miss re-imported every
+# plugin on each tool-schema build (i.e. each new session: ~5s with ~100 plugins installed).
+_FORCE_REFRESH_EVERY_S = 600.0
+_last_force_refresh = 0.0
+
+
 def _resolve_active_provider():
-    """Active provider or None; a miss forces a discovery refresh (sessions older than the plugin install)."""
+    """Active provider or None; a miss forces a discovery refresh (sessions older than the
+    plugin install), at most once per ``_FORCE_REFRESH_EVERY_S``."""
+    global _last_force_refresh
     try:
         registry_mod, ensure_discovered = _discovered_registry()
         provider = registry_mod.get_active_provider()
         if provider is None:
-            ensure_discovered(force=True)
-            provider = registry_mod.get_active_provider()
+            now = time.monotonic()
+            if now - _last_force_refresh >= _FORCE_REFRESH_EVERY_S:
+                _last_force_refresh = now
+                ensure_discovered(force=True)
+                provider = registry_mod.get_active_provider()
         return provider
     except Exception as exc:
         logger.debug("video_gen provider resolution failed: %s", exc)
