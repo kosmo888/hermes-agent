@@ -518,6 +518,28 @@ def _zone_bits(now: Any, tz: Any) -> list[str]:
     return bits
 
 
+def _client_trailer_value() -> str:
+    """``name version (kind)`` of the client that announced itself on ``client.capabilities`` for
+    this turn, or ``""`` when there is none (CLI, messaging, cron, a client that sends no label).
+
+    The label is self-declared attribution, never a permission: it tells the model which interface
+    renders the reply, so it can choose output that interface can show. Read when the prompt is
+    built, like the rest of the identity trailer; a client that names itself only on ``session.create``
+    is deliberately not consulted, because a resumed session may belong to a different client than
+    the one now connected.
+    """
+    from hermes_cli.plugin_session import turn_client
+
+    client = turn_client() or {}
+    name = str(client.get("name") or "").strip()
+    if not name:
+        return ""
+    version = str(client.get("version") or "").strip()
+    kind = str(client.get("kind") or "").strip()
+    label = f"{name} {version}" if version else name
+    return f"{label} ({kind})" if kind else label
+
+
 def _timestamp_line(agent: Any) -> str:
     """Date-only so the prompt is byte-stable for the day; zone + offset so
     tools needn't guess EST vs EDT. Long-lived sessions get an "as of" line on
@@ -541,7 +563,8 @@ def _timestamp_line(agent: Any) -> str:
     if getattr(agent, "_bot_chat_timeless_prompt", False):
         timestamp_line = f"Timezone: {', '.join(_bits)}" if _bits else ""
     trailer = (("Session ID", agent.session_id if agent.pass_session_id else None), ("Model", agent.model),
-               ("Provider", agent.provider), ("Platform", agent.platform))
+               ("Provider", agent.provider), ("Platform", agent.platform),
+               ("Client", _client_trailer_value()))
     return timestamp_line + "".join(f"\n{label}: {value}" for label, value in trailer if value)
 
 
