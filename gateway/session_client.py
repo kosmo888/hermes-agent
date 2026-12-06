@@ -4,7 +4,10 @@ A third-party client names itself (``{"name": "my-client", "version": "1.2.0", "
 a viewer or a plugin can tell which client created the session. ``kind`` says what sort of client it is;
 one outside ``CLIENT_KINDS`` is not an error (a newer client may name a sort this owner does not know):
 the label is kept and read without it. It is a self-declared label, never an
-authentication: no policy, permission, toolset, approval, prompt or telemetry path reads it.
+authentication: no policy, permission, toolset, approval or telemetry path reads it. The single
+prompt reader is the identity trailer's ``Client:`` line, and it reads the *connected* client
+(``client.capabilities``, via ``hermes_cli.plugin_session.turn_client``), not this creation label —
+a resumed session may have been created by a different client than the one now talking.
 
 It rides the frozen creation request (``LocalSessionPolicy.request_json``) as sent, so it needs no new
 column, receipt key or policy field: an older owner restores the session unchanged, and it is part of
